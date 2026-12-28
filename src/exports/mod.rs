@@ -21,6 +21,7 @@ pub enum ExportFormat {
     Edl,
     Csv,
     Json,
+    V1,
 }
 
 impl ExportFormat {
@@ -36,7 +37,8 @@ impl ExportFormat {
             "clip-sequence" | "edl" => Ok(ExportFormat::Edl),
             "csv" => Ok(ExportFormat::Csv),
             "json" => Ok(ExportFormat::Json),
-            other => bail!("Unknown export format: '{}'. Supported: premiere, resolve, final-cut-pro, shotcut, kdenlive, otio, clip-sequence, csv, json", other),
+            "v1" => Ok(ExportFormat::V1),
+            other => bail!("Unknown export format: '{}'. Supported: premiere, resolve, final-cut-pro, shotcut, kdenlive, otio, clip-sequence, csv, json, v1", other),
         }
     }
 
@@ -48,7 +50,7 @@ impl ExportFormat {
             ExportFormat::Otio => "otio",
             ExportFormat::Edl => "edl",
             ExportFormat::Csv => "csv",
-            ExportFormat::Json => "json",
+            ExportFormat::Json | ExportFormat::V1 => "json",
         }
     }
 }
@@ -64,5 +66,6 @@ pub fn export_timeline(timeline: &Timeline, format: ExportFormat) -> Result<Stri
         ExportFormat::Edl => Ok(clip_sequence::export_edl(timeline)),
         ExportFormat::Csv => Ok(clip_sequence::export_csv(timeline)),
         ExportFormat::Json => json::export_json(timeline),
+        ExportFormat::V1 => json::export_v1(timeline, 0.0),
     }
 }

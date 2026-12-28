@@ -382,6 +382,49 @@ impl WavAudio {
     }
 }
 
+/// Compute per-video-frame peak amplitude (loudest sample across all channels)
+/// aligned to `Timebase`. This matches upstream auto-editor's `audio:` method:
+/// the loudest sample in a timebase section divided by the max sample value.
+pub fn frame_peak_envelope(
+    pcm: &[f32],
+    sample_rate: u32,
+    channels: u16,
+    tb: &Timebase,
+) -> Vec<f64> {
+    let fps = tb.as_f64();
+    let stride = channels.max(1) as usize;
+    if pcm.is_empty() || sample_rate == 0 || fps <= 0.0 {
+        return Vec::new();
+    }
+    let exact_size = sample_rate as f64 / fps;
+    if exact_size <= 0.0 {
+        return Vec::new();
+    }
+    let total_frames = ((pcm.len() / stride) as f64 / exact_size).round().max(0.0) as usize;
+    let mut out = Vec::with_capacity(total_frames);
+    let mut accumulated_error = 0.0f64;
+    let mut pos = 0usize;
+    for _ in 0..total_frames {
+        let size_with_error = exact_size + accumulated_error;
+        let current_size = size_with_error.round().max(1.0) as usize;
+        accumulated_error = size_with_error - current_size as f64;
+        let end = (pos + current_size * stride).min(pcm.len());
+        let mut peak = 0.0f32;
+        for &sample in &pcm[pos..end] {
+            let abs = sample.abs();
+            if abs > peak {
+                peak = abs;
+            }
+        }
+        out.push(peak as f64);
+        pos = end;
+        if pos >= pcm.len() {
+            break;
+        }
+    }
+    out
+}
+
 /// Parse a RIFF WAVE file (`.wav`) from bytes (supports 16-bit PCM, 24-bit PCM, 32-bit PCM, and 32-bit IEEE float)
 pub fn parse_wav_pcm(bytes: &[u8]) -> Result<WavAudio, String> {
     if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
@@ -594,6 +637,21 @@ mod tests {
         click[10] = 0.95;
         let click_prob = compute_vad_probability(&click, sr);
         assert!(click_prob < speech_prob);
+    }
+
+    #[test]
+    fn test_frame_peak_envelope_stereo() {
+        let sr = 48_000u32;
+        let tb = Timebase::fps_30();
+        let samples_per_frame = (sr as usize) / 30; // 1600 per channel
+        let mut pcm = vec![0.0f32; samples_per_frame * 2 * 2];
+        pcm[1] = -0.5; // right channel of frame 0
+        pcm[samples_per_frame * 2] = 0.25; // left channel of frame 1
+
+        let envelope = frame_peak_envelope(&pcm, sr, 2, &tb);
+        assert_eq!(envelope.len(), 2);
+        assert!((envelope[0] - 0.5).abs() < 1e-6);
+        assert!((envelope[1] - 0.25).abs() < 1e-6);
     }
 
     #[test]

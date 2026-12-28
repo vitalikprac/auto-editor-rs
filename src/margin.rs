@@ -21,7 +21,8 @@ impl Margin {
         Self::new(frames, frames)
     }
 
-    /// Parse margin string such as "0.2s", "0.2s,1.5s", "6", "6,12"
+    /// Parse margin string such as "0.2s", "0.2s,1.5s", "0.2" (seconds),
+    /// or "6", "6,12" (frame counts)
     pub fn parse(s: &str, tb: &Timebase) -> Result<Self, String> {
         let parts: Vec<&str> = s.split(',').collect();
         if parts.is_empty() {
@@ -37,13 +38,18 @@ impl Margin {
                 let secs = sec_str
                     .parse::<f64>()
                     .map_err(|e| format!("Invalid seconds in margin '{}': {}", sec_str, e))?;
-                Ok(tb.seconds_to_frames(secs))
-            } else {
-                let frames = trimmed
-                    .parse::<i64>()
-                    .map_err(|e| format!("Invalid frame count in margin '{}': {}", trimmed, e))?;
-                Ok(frames)
+                return Ok(tb.seconds_to_frames(secs));
             }
+            if trimmed.contains('.') {
+                let secs = trimmed
+                    .parse::<f64>()
+                    .map_err(|e| format!("Invalid seconds in margin '{}': {}", trimmed, e))?;
+                return Ok(tb.seconds_to_frames(secs));
+            }
+            let frames = trimmed
+                .parse::<i64>()
+                .map_err(|e| format!("Invalid frame count in margin '{}': {}", trimmed, e))?;
+            Ok(frames)
         };
 
         if parts.len() == 1 {
@@ -76,6 +82,57 @@ impl Margin {
         }
 
         expanded
+    }
+
+    /// Upstream-compatible `--smooth`: repeatedly prune active runs shorter than
+    /// `min_clip` frames and fill inactive runs shorter than `min_gap` frames
+    /// (including leading/trailing silence) until the mask stabilizes.
+    pub fn smoothing(frames: &mut [bool], min_gap: usize, min_clip: usize) {
+        if frames.is_empty() {
+            return;
+        }
+        let n = frames.len();
+        let mut prev: Vec<bool> = Vec::new();
+        let mut prev2: Vec<bool> = Vec::new();
+        while prev.as_slice() != frames && prev2.as_slice() != frames {
+            prev2 = prev;
+            prev = frames.to_vec();
+            let mut next = prev.clone();
+
+            // Prune short active runs.
+            let mut i = 0;
+            while i < n {
+                if prev[i] {
+                    let start = i;
+                    while i < n && prev[i] {
+                        i += 1;
+                    }
+                    if i - start < min_clip {
+                        next[start..i].fill(false);
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+
+            // Fill short inactive runs.
+            let mut i = 0;
+            while i < n {
+                if !prev[i] {
+                    let start = i;
+                    while i < n && !prev[i] {
+                        i += 1;
+                    }
+                    if i - start < min_gap {
+                        next[start..i].fill(true);
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+
+            frames.copy_from_slice(&next);
+        }
     }
 
     /// Bridge short gaps (silences) that are shorter than `min_gap` frames
@@ -142,6 +199,14 @@ mod tests {
         let m2 = Margin::parse("0.1s,0.5s", &tb).unwrap();
         assert_eq!(m2.start_frames, 3);
         assert_eq!(m2.end_frames, 15);
+
+        let m3 = Margin::parse("0.2", &tb).unwrap();
+        assert_eq!(m3.start_frames, 6);
+        assert_eq!(m3.end_frames, 6);
+
+        let m4 = Margin::parse("6", &tb).unwrap();
+        assert_eq!(m4.start_frames, 6);
+        assert_eq!(m4.end_frames, 6);
     }
 
     #[test]
@@ -160,6 +225,19 @@ mod tests {
         assert!(expanded[5]);
         assert!(expanded[6]);
         assert!(!expanded[7]);
+    }
+
+    #[test]
+    fn test_smoothing() {
+        // Leading/trailing silence shorter than min_gap is filled.
+        let mut frames = vec![false, true, true, true, false];
+        Margin::smoothing(&mut frames, 2, 2);
+        assert_eq!(frames, vec![true, true, true, true, true]);
+
+        // Active runs shorter than min_clip are pruned.
+        let mut frames = vec![true, true, false, false, false, false, true];
+        Margin::smoothing(&mut frames, 2, 3);
+        assert_eq!(frames, vec![false; 7]);
     }
 
     #[test]

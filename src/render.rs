@@ -11,6 +11,10 @@ pub struct RenderOptions {
     pub crf: u32,
     pub preset: String,
     pub faststart: bool,
+    /// Start of the clip in the source media, in seconds
+    pub input_start: f64,
+    /// End of the clip in the source media, in seconds
+    pub input_end: Option<f64>,
 }
 
 impl Default for RenderOptions {
@@ -20,8 +24,10 @@ impl Default for RenderOptions {
             video_codec: "libx264".to_string(),
             audio_codec: "aac".to_string(),
             crf: 18,
-            preset: "fast".to_string(),
+            preset: "veryfast".to_string(),
             faststart: true,
+            input_start: 0.0,
+            input_end: None,
         }
     }
 }
@@ -60,9 +66,24 @@ impl RenderEngine {
         }
 
         let tb = &timeline.timebase;
-        let mut cmd = vec!["ffmpeg".to_string(), "-y".to_string()];
+        let mut cmd = vec![
+            "ffmpeg".to_string(),
+            "-y".to_string(),
+            "-hide_banner".to_string(),
+            "-loglevel".to_string(),
+            "error".to_string(),
+            "-nostdin".to_string(),
+        ];
 
-        // Input
+        // Input (optionally limited to a clip window of the source)
+        if opts.input_start > 0.0 {
+            cmd.push("-ss".to_string());
+            cmd.push(format!("{:.6}", opts.input_start));
+        }
+        if let Some(end) = opts.input_end {
+            cmd.push("-to".to_string());
+            cmd.push(format!("{:.6}", end));
+        }
         cmd.push("-i".to_string());
         cmd.push(timeline.source_path.clone());
 
@@ -193,6 +214,29 @@ mod tests {
         let filter = &cmd[filter_idx + 1];
         assert!(filter.contains("concat=n=2:v=1:a=1"));
         assert!(filter.contains("trim=start=0.0000:end=1.0000"));
+    }
+
+    #[test]
+    fn test_render_cmd_input_window() {
+        let tl = Timeline::new(
+            "source.mp4".to_string(),
+            Timebase::fps_30(),
+            300,
+            vec![Chunk::new(0, 300, 1.0)],
+        );
+        let opts = RenderOptions {
+            output_path: PathBuf::from("out.mp4"),
+            input_start: 10.0,
+            input_end: Some(20.0),
+            ..RenderOptions::default()
+        };
+        let cmd = RenderEngine::build_ffmpeg_render_command(&tl, &opts).unwrap();
+        let ss_idx = cmd.iter().position(|a| a == "-ss").unwrap();
+        assert_eq!(cmd[ss_idx + 1], "10.000000");
+        let to_idx = cmd.iter().position(|a| a == "-to").unwrap();
+        assert_eq!(cmd[to_idx + 1], "20.000000");
+        let i_idx = cmd.iter().position(|a| a == "-i").unwrap();
+        assert!(ss_idx < i_idx && to_idx < i_idx);
     }
 
     #[test]
